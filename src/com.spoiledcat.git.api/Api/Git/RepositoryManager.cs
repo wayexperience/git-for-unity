@@ -318,39 +318,45 @@ namespace Unity.VersionControl.Git
         {
             Guard.ArgumentNotNullOrEmpty(gitStatusEntries, "gitStatusEntries");
 
-            ActionTask<GitStatusEntry[]> task = null;
-            task = new ActionTask<GitStatusEntry[]>(taskManager, entries =>
+            // Classify entries up front (pure), then chain the work *sequentially* so that external
+            // continuations (.ThenInUI/.FinallyInUI) fire after everything, and the status cache is
+            // invalidated when done. The previous version appended the discard task dynamically from
+            // inside the action body and never refreshed, so callers' continuations never ran and the
+            // Changes view stayed stale until a manual refresh.
+            var itemsToDelete = new List<SPath>();
+            var itemsToRevert = new List<string>();
+            foreach (var gitStatusEntry in gitStatusEntries)
+            {
+                if (gitStatusEntry.WorkTreeStatus == GitFileStatus.Added || gitStatusEntry.WorkTreeStatus == GitFileStatus.Untracked)
                 {
-                    var itemsToDelete = new List<SPath>();
-                    var itemsToRevert = new List<string>();
+                    itemsToDelete.Add(gitStatusEntry.path.ToSPath().MakeAbsolute());
+                }
+                else
+                {
+                    itemsToRevert.Add(gitStatusEntry.path);
+                }
+            }
 
-                    foreach (var gitStatusEntry in gitStatusEntries)
+            var deleteTask = new ActionTask<GitStatusEntry[]>(taskManager, entries =>
+                {
+                    foreach (var itemToDelete in itemsToDelete)
                     {
-                        if (gitStatusEntry.WorkTreeStatus == GitFileStatus.Added || gitStatusEntry.WorkTreeStatus == GitFileStatus.Untracked)
-                        {
-                            itemsToDelete.Add(gitStatusEntry.path.ToSPath().MakeAbsolute());
-                        }
-                        else
-                        {
-                            itemsToRevert.Add(gitStatusEntry.path);
-                        }
-                    }
-
-                    if (itemsToDelete.Any())
-                    {
-                        foreach (var itemToDelete in itemsToDelete)
-                        {
-                            itemToDelete.DeleteIfExists();
-                        }
-                    }
-
-                    if (itemsToRevert.Any())
-                    {
-                        task.Then(GitClient.Discard(itemsToRevert));
+                        itemToDelete.DeleteIfExists();
                     }
                 }
                 , () => gitStatusEntries)
                 { Message = "Discarding changes..." };
+
+            ITask task;
+            if (itemsToRevert.Any())
+            {
+                task = deleteTask.Then(GitClient.Discard(itemsToRevert))
+                                 .Then(() => DataNeedsRefreshing?.Invoke(CacheType.GitStatus));
+            }
+            else
+            {
+                task = deleteTask.Then(() => DataNeedsRefreshing?.Invoke(CacheType.GitStatus));
+            }
 
             return HookupHandlers(task, true);
         }
