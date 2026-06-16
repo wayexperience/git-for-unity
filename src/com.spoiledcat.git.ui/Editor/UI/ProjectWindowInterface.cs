@@ -23,6 +23,16 @@ namespace Unity.VersionControl.Git.UI
         private static Dictionary<string, int> guids = new Dictionary<string, int>();
         private static List<string> guidsLocks = new List<string>();
         private static string currentUsername;
+        internal static string CurrentUsername { get { return currentUsername; } }
+
+        // guidsLocks is built in lockstep with the locks list (see OnLocksUpdate), so the index lines up.
+        private static bool IsGuidLockedByMe(string guid)
+        {
+            if (string.IsNullOrEmpty(currentUsername) || string.IsNullOrEmpty(guid))
+                return false;
+            int i = guidsLocks.IndexOf(guid);
+            return i >= 0 && i < locks.Count && locks[i].Owner.Name == currentUsername;
+        }
 
         private static IApplicationManager manager;
         private static bool isBusy = false;
@@ -140,27 +150,47 @@ namespace Unity.VersionControl.Git.UI
             var username = String.Empty;
             if (Repository != null)
             {
-                //Connection connection;
-                //if (!string.IsNullOrEmpty(Repository.CloneUrl))
-                //{
-                //    var host = Repository.CloneUrl
-                //                         .ToRepositoryUri()
-                //                         .GetComponents(UriComponents.Host, UriFormat.SafeUnescaped);
-
-                //    connection = Platform.Keychain.Connections.FirstOrDefault(x => x.Host == host);
-                //}
-                //else
-                //{
-                //    connection = Platform.Keychain.Connections.FirstOrDefault(HostAddress.IsGitHubDotCom);
-                //}
-
-                //if (connection != null)
-                //{
-                //    username = connection.Username;
-                //}
+                // The keychain-based lookup below is unfinished upstream. Resolve the LFS lock owner
+                // from `lfs.lockUser` (fall back to user.name) so "locked by me" works.
+                username = ReadGitConfig("lfs.lockUser");
+                if (string.IsNullOrEmpty(username))
+                    username = ReadGitConfig("user.name");
             }
 
-            currentUsername = username;
+            currentUsername = username ?? String.Empty;
+        }
+
+        private static string ReadGitConfig(string key)
+        {
+            try
+            {
+                string repoDir = System.IO.Directory.GetParent(Application.dataPath).FullName;
+                var psi = new System.Diagnostics.ProcessStartInfo("git", "config --get " + key)
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    WorkingDirectory = repoDir,
+                };
+                if (System.IO.Path.PathSeparator == ':')
+                {
+                    string current = psi.EnvironmentVariables.ContainsKey("PATH")
+                        ? psi.EnvironmentVariables["PATH"]
+                        : System.Environment.GetEnvironmentVariable("PATH");
+                    psi.EnvironmentVariables["PATH"] = "/opt/homebrew/bin:/usr/local/bin" + (string.IsNullOrEmpty(current) ? "" : (":" + current));
+                }
+                using (var p = System.Diagnostics.Process.Start(psi))
+                {
+                    string output = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit(5000);
+                    return string.IsNullOrEmpty(output) ? null : output.Trim();
+                }
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         [MenuItem(AssetsMenuRequestLock, true, 10000)]
@@ -363,7 +393,14 @@ namespace Unity.VersionControl.Git.UI
                 rect = new Rect(itemRect.center.x - size.x * .5f + offset.x, itemRect.center.y - size.y * .5f + offset.y, size.x, size.y);
             }
 
+            var prevColor = GUI.color;
+            if (IsGuidLockedByMe(guid))
+            {
+                GUI.color = new Color(0.45f, 0.95f, 0.5f); // green tint: locked by me
+            }
+
             GUI.DrawTexture(rect, texture, ScaleMode.ScaleToFit);
+            GUI.color = prevColor;
         }
     }
 }

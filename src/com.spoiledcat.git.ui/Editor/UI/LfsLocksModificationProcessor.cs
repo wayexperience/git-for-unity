@@ -30,12 +30,58 @@ namespace Unity.VersionControl.Git.UI
             //UserMayHaveChanged();
 
             repository = environment.Repository;
+            loggedInUser = ResolveCurrentUser();
             UnityShim.Editor_finishedDefaultHeaderGUI += InspectorHeaderFinished;
 
             if (repository != null)
             {
                 repository.LocksChanged += RepositoryOnLocksChanged;
                 repository.CheckAndRaiseEventsIfCacheNewer(CacheType.GitLocks, lastLocksChangedEvent);
+            }
+        }
+
+        // Resolve the current user so our own locks are not treated as "locked by someone else".
+        // The LFS lock owner on the server (e.g. a Forgejo login like "mt") does NOT necessarily
+        // match git's user.name (which is a display name). Prefer an explicit `lfs.lockUser`,
+        // fall back to user.name. (A fully server-authoritative option is `git lfs locks --verify`.)
+        private static string ResolveCurrentUser()
+        {
+            string user = RunGitConfig("lfs.lockUser");
+            if (string.IsNullOrEmpty(user))
+                user = RunGitConfig("user.name");
+            return string.IsNullOrEmpty(user) ? null : user;
+        }
+
+        private static string RunGitConfig(string key)
+        {
+            try
+            {
+                string repoDir = System.IO.Directory.GetParent(Application.dataPath).FullName;
+                var psi = new System.Diagnostics.ProcessStartInfo("git", "config --get " + key)
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    WorkingDirectory = repoDir,
+                };
+                if (System.IO.Path.PathSeparator == ':')
+                {
+                    string current = psi.EnvironmentVariables.ContainsKey("PATH")
+                        ? psi.EnvironmentVariables["PATH"]
+                        : System.Environment.GetEnvironmentVariable("PATH");
+                    psi.EnvironmentVariables["PATH"] = "/opt/homebrew/bin:/usr/local/bin" + (string.IsNullOrEmpty(current) ? "" : (":" + current));
+                }
+                using (var p = System.Diagnostics.Process.Start(psi))
+                {
+                    string output = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit(5000);
+                    return string.IsNullOrEmpty(output) ? null : output.Trim();
+                }
+            }
+            catch
+            {
+                return null;
             }
         }
 
