@@ -218,8 +218,36 @@ namespace Unity.VersionControl.Git.UI
                     discardEntries = new [] { node.GitStatusEntry };
                 }
 
+                // FinallyInUI runs whether or not the task reports success (the discard process
+                // can complete without the chain flagging success), so refresh/unlock always happen.
                 Repository.DiscardChanges(discardEntries)
-                          .ThenInUI(AssetDatabase.Refresh)
+                          .FinallyInUI((success, ex) =>
+                          {
+                              AssetDatabase.Refresh();
+
+                              // Discarding abandons your edits, so release your own locks on those files.
+                              var me = ProjectWindowInterface.CurrentUsername;
+                              var currentLocks = Repository.CurrentLocks;
+                              if (currentLocks != null && !string.IsNullOrEmpty(me))
+                              {
+                                  foreach (var entry in discardEntries)
+                                  {
+                                      var p = entry.Path.ToSPath();
+                                      foreach (var lck in currentLocks)
+                                      {
+                                          if (lck.Path == p && lck.Owner.Name == me)
+                                          {
+                                              Repository.ReleaseLock(p, false).Start();
+                                              break;
+                                          }
+                                      }
+                                  }
+                              }
+
+                              // The native watcher is unavailable on arm64, so refresh status/locks explicitly.
+                              Repository.Refresh(CacheType.GitStatus);
+                              Repository.Refresh(CacheType.GitLocks);
+                          })
                           .Start();
             });
 
