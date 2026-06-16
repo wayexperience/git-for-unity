@@ -89,8 +89,11 @@ namespace Unity.VersionControl.Git
         {
             if (nativeInterface == null)
             {
-                Logger.Warning("NativeInterface is null");
-                throw new InvalidOperationException("NativeInterface is null");
+                // Native file-system watcher not available on this platform (e.g. no arm64 build on
+                // Apple Silicon). Degrade gracefully instead of failing "setting up Git": skip the
+                // .git watcher. Unity's AssetPostprocessor + manual refresh keep status current.
+                Logger.Warning("NativeInterface is null; running without the native repository watcher");
+                return;
             }
 
             Logger.Trace("Watching Path: \"{0}\"", paths.RepositoryPath.ToString());
@@ -99,8 +102,8 @@ namespace Unity.VersionControl.Git
             {
                 if (worktreeNativeInterface == null)
                 {
-                    Logger.Warning("Worktree NativeInterface is null");
-                    throw new InvalidOperationException("Worktree NativeInterface is null");
+                    Logger.Warning("Worktree NativeInterface is null; skipping worktree watcher");
+                    return;
                 }
 
                 Logger.Trace("Watching Additional Path for Worktree: \"{0}\"", paths.WorktreeDotGitPath);
@@ -141,6 +144,11 @@ namespace Unity.VersionControl.Git
 
         public int CheckAndProcessEvents()
         {
+            if (nativeInterface == null)
+            {
+                return 0; // native watcher unavailable; nothing to process
+            }
+
             if (processingEvents)
             {
                 signalProcessingEventsDone.Wait(cancellationToken);
